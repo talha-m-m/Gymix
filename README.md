@@ -69,4 +69,4 @@ sequenceDiagram
 
 ## Developer
 
-Developed by **TMM**. [GitHub](https://github.com/talha-m-m) · [LinkedIn](https://www.linkedin.com/in/talhamm/)
+Developed by **TMM**.                         · [LinkedIn](https://www.linkedin.com/in/talhamm/)
