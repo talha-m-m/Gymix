@@ -8,6 +8,17 @@ Gymix is an offline workout planner and training log for Android and iOS. It kee
 - Browse workout history by week, month, year, or all time.
 - Compare body measurements with same-day weight logs, and export or restore local backups.
 
+## Tech stack
+
+| Area | Technology |
+| --- | --- |
+| App code | TypeScript and React (TSX), with JavaScript for build configuration |
+| Mobile and web | Expo SDK 58, React Native 0.88, Expo Router, and React Native Web |
+| Local data | React Context, SQLite and SQL on Android and iOS, and AsyncStorage on web |
+| Graphics and interaction | React Native SVG for anatomy diagrams and charts, Reanimated and Gesture Handler for motion and drag interactions |
+| Android distribution | Expo Prebuild, Gradle, Android SDK, and the EAS Build APK profile |
+| Development tools | Node.js, pnpm, Metro, and Babel |
+
 ## Screenshots
 
 These screenshots were captured from the running app in a phone-width browser preview.
@@ -69,4 +80,4 @@ sequenceDiagram
 
 ## Developer
 
-Developed by **TMM**.                         · [LinkedIn](https://www.linkedin.com/in/talhamm/)
+Developed by **TMM**. [GitHub](https://github.com/talha-m-m) · [LinkedIn](https://www.linkedin.com/in/talhamm/)
