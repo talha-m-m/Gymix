@@ -1,3 +1,4 @@
+import { muscleHits, plannedMuscles } from '@/data/trainingDay';
 import { Feather } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -137,28 +138,7 @@ export default function HomeScreen() {
     );
   }, [store.sessions, activeWeekStart, activeWeekEnd]);
 
-  const bodyPartHitsThisWeek = useMemo(() => {
-    const hits: Record<string, number> = {};
-    periodSessions.forEach((session) => {
-      const day = store.days.find((d) => d.id === session.workoutDayId);
-      if (!day) return;
-      const blocks = store.bodyPartBlocks.filter((b) => b.workoutDayId === day.id);
-      const completedBlockIds = new Set(
-        store.completions
-          .filter((c) => c.sessionId === session.id && c.completed)
-          .map((c) => {
-            const wde = store.workoutDayExercises.find((e) => e.id === c.workoutDayExerciseId);
-            return wde?.bodyPartBlockId;
-          }),
-      );
-      blocks.forEach((block) => {
-        if (completedBlockIds.has(block.id)) {
-          hits[block.bodyPartId] = (hits[block.bodyPartId] ?? 0) + 1;
-        }
-      });
-    });
-    return hits;
-  }, [periodSessions, store.days, store.bodyPartBlocks, store.completions, store.workoutDayExercises]);
+  const bodyPartHitsThisWeek = useMemo(() => muscleHits(store, periodSessions), [store, periodSessions]);
 
   const periodBodyPartIds = useMemo(
     () => Object.entries(bodyPartHitsThisWeek).filter(([, hits]) => hits > 0).map(([id]) => id),
@@ -226,14 +206,9 @@ export default function HomeScreen() {
 
   const plannedBodyParts = useMemo(() => {
     if (!activePlan) return [];
-    const bpIds = new Set<string>();
-    activeDays.forEach((day) => {
-      store.bodyPartBlocks
-        .filter((b) => b.workoutDayId === day.id)
-        .forEach((b) => bpIds.add(b.bodyPartId));
-    });
+    const bpIds = new Set(activeDays.flatMap(day => plannedMuscles(store, day.id)));
     return BODY_PARTS.filter((bp) => bpIds.has(bp.id));
-  }, [activePlan, activeDays, store.bodyPartBlocks]);
+  }, [activePlan, activeDays, store]);
 
   const topBodyParts =
     plannedBodyParts.length > 0

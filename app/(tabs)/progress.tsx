@@ -1,3 +1,5 @@
+import { localDate, measurementFormat, measurementSummary, sortedWeights, weightDay } from '@/data/measurements';
+import { muscleHits, plannedMuscles } from '@/data/trainingDay';
 import { Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
@@ -33,21 +35,6 @@ function getStart(period: Period, weekStart: number): Date {
   return new Date(now.getFullYear(), 0, 1);
 }
 
-function formatRelativeDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-
-  if (d.toDateString() === today.toDateString()) return 'Today';
-  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
-
-  const diffDays = Math.floor((today.getTime() - d.getTime()) / 86400000);
-  if (diffDays < 7) return `${diffDays}d ago`;
-
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
 function formatWeight(n: number, unit: string) {
   return `${n.toFixed(1).replace(/\.0$/, '')} ${unit}`;
 }
@@ -73,28 +60,10 @@ export default function ProgressScreen() {
     return store.setLogs.filter(l => sessionIds.has(l.sessionId));
   }, [periodSessions, store.setLogs]);
 
-  const bodyPartHits = useMemo(() => {
-    const hits: Record<string, number> = {};
-    periodSessions.forEach(session => {
-      const completedWdeIds = new Set(
-        store.completions
-          .filter(c => c.sessionId === session.id && c.completed)
-          .map(c => c.workoutDayExerciseId),
-      );
-
-      const completedWdes = store.workoutDayExercises.filter(e => completedWdeIds.has(e.id));
-      const hitBlocks = new Set(completedWdes.map(e => e.bodyPartBlockId));
-
-      hitBlocks.forEach(blockId => {
-        const block = store.bodyPartBlocks.find(b => b.id === blockId);
-        if (block) hits[block.bodyPartId] = (hits[block.bodyPartId] ?? 0) + 1;
-      });
-    });
-    return hits;
-  }, [periodSessions, store.completions, store.workoutDayExercises, store.bodyPartBlocks]);
+  const bodyPartHits = useMemo(() => muscleHits(store, periodSessions), [store, periodSessions]);
 
   const relevantBodyParts = useMemo(() => {
-    const bpIdsInPlans = new Set(store.bodyPartBlocks.map(b => b.bodyPartId));
+    const bpIdsInPlans = new Set(plannedMuscles(store));
     const bpIdsWithHits = new Set(Object.keys(bodyPartHits));
     const allIds = new Set([...bpIdsInPlans, ...bpIdsWithHits]);
 
@@ -104,49 +73,13 @@ export default function ProgressScreen() {
       if (hitsB !== hitsA) return hitsB - hitsA;
       return a.name.localeCompare(b.name);
     });
-  }, [store.bodyPartBlocks, bodyPartHits]);
+  }, [store, bodyPartHits]);
 
   const maxHits = Math.max(...Object.values(bodyPartHits), 1);
 
-  const trainingDays = useMemo(() => {
-    const activeSessions = store.sessions.filter(
-      s => (s.status === 'completed' || s.status === 'in_progress') && new Date(s.startedAt) >= start,
-    );
-
-    const grouped: Record<string, typeof activeSessions> = {};
-    activeSessions.forEach(s => {
-      grouped[s.workoutDayId] ??= [];
-      grouped[s.workoutDayId].push(s);
-    });
-
-    return Object.entries(grouped)
-      .map(([dayId, sessions]) => {
-        const sorted = [...sessions].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-        const lastSession = sorted[0];
-        const day = store.days.find(d => d.id === dayId);
-        const plan = day ? store.plans.find(p => p.id === day.planId) : undefined;
-
-        const blockIds = store.bodyPartBlocks.filter(b => b.workoutDayId === dayId).map(b => b.id);
-        const totalExercises = store.workoutDayExercises.filter(e => blockIds.includes(e.bodyPartBlockId)).length;
-        const lastCompleted = lastSession
-          ? store.completions.filter(c => c.sessionId === lastSession.id && c.completed).length
-          : 0;
-        const completedCount = sessions.filter(s => s.status === 'completed').length;
-
-        return {
-          dayId,
-          day,
-          plan,
-          lastSession,
-          totalExercises,
-          lastCompleted,
-          lastPct: totalExercises > 0 ? lastCompleted / totalExercises : 0,
-          completedCount,
-          totalSessions: sessions.length,
-        };
-      })
-      .sort((a, b) => b.lastSession.startedAt.localeCompare(a.lastSession.startedAt));
-  }, [store.sessions, store.days, store.plans, store.bodyPartBlocks, store.workoutDayExercises, store.completions, start]);
+  const { unit, format } = measurementFormat(store.settings);
+  const report = useMemo(() => measurementSummary(store.settings.bodyPartMeasurements ?? [], localDate(start)),
+    [store.settings.bodyPartMeasurements, start]);
 
   const prs = useMemo(() => {
     return [...store.prRecords]
@@ -160,8 +93,8 @@ export default function ProgressScreen() {
   );
 
   const bodyWeightPoints = useMemo(
-    () => [...(store.measurements ?? [])].sort((a, b) => a.date.localeCompare(b.date)),
-    [store.measurements],
+    () => sortedWeights(store.measurements).filter(log => weightDay(log.date) >= localDate(start)),
+    [store.measurements, start],
   );
 
   const chartPoints = useMemo(() => {
@@ -195,7 +128,12 @@ export default function ProgressScreen() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <TopBar />
       <View style={styles.header}>
-        <Text style={[styles.title, { color: colors.foreground }]}>Statistics</Text>
+        <View style={styles.sectionHeader}>
+          <Text style={[styles.title, { color: colors.foreground }]}>Statistics</Text>
+          <Pressable hitSlop={8} onPress={() => router.push({ pathname: '/history', params: { period } })}>
+            <Text style={[styles.seeAll, { color: colors.primary }]}>Workout history</Text>
+          </Pressable>
+        </View>
         <View style={[styles.periodToggle, { backgroundColor: colors.secondary }]}>
           {(['week', 'month', 'year', 'all'] as Period[]).map(p => (
             <Pressable
@@ -214,7 +152,6 @@ export default function ProgressScreen() {
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 120 }]} showsVerticalScrollIndicator={false}>
         <View style={styles.statsRow}>
           {[
-            { label: 'Training Days', value: new Set(periodSessions.map(s => new Date(s.startedAt).toDateString())).size },
             { label: 'Total Sets', value: periodSetLogs.length },
             { label: 'Total Weight', value: formatWeight(totalWeight, store.settings.unit) },
           ].map(stat => (
@@ -228,13 +165,13 @@ export default function ProgressScreen() {
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.sectionHeader}>
             <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Body Weight</Text>
-            <Pressable onPress={() => router.push('/profile')}>
+            <Pressable onPress={() => router.push('/logs/weight')}>
               <Text style={[styles.seeAll, { color: colors.primary }]}>Show all</Text>
             </Pressable>
           </View>
 
           {bodyWeightPoints.length === 0 ? (
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>No bodyweight logs yet</Text>
+            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>No weight logs in this period</Text>
           ) : (
             <>
               <Text style={[styles.bigValue, { color: colors.foreground }]}>
@@ -262,6 +199,36 @@ export default function ProgressScreen() {
         </View>
 
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { flex: 1, color: colors.foreground }]}>Body Measurements</Text>
+            <Pressable onPress={() => router.push('/logs/measurements')} hitSlop={8}>
+              <Text style={[styles.seeAll, { color: colors.primary }]}>Show all</Text>
+            </Pressable>
+          </View>
+          {report.length === 0 ? (
+            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>No measurements in this period</Text>
+          ) : (
+            <>
+              <View style={styles.reportRow}>
+                <Text style={[styles.reportLabel, { flex: 1, color: colors.mutedForeground }]}>Body part ({unit})</Text>
+                <Text style={[styles.reportValue, styles.reportLabel, { color: colors.mutedForeground }]}>Latest</Text>
+                <Text style={[styles.reportValue, styles.reportLabel, { color: colors.mutedForeground }]}>Change</Text>
+              </View>
+              {report.map(({ site, latest, change }) => (
+                <View key={site} style={styles.reportRow}>
+                  <Text style={{ flex: 1, color: colors.foreground }}>{site}</Text>
+                  <Text style={[styles.reportValue, { color: colors.foreground }]}>{format(latest.centimeters)}</Text>
+                  <Text style={[styles.reportValue, { color: change === null ? colors.mutedForeground : colors.primary }]}>
+                    {change === null ? '—' : (change > 0 && format(change) !== '0' ? '+' : '') + format(change)}
+                  </Text>
+                </View>
+              ))}
+              <Text style={{ fontSize: 12, color: colors.mutedForeground }}>Change from the first reading in this period. A dash means only one reading.</Text>
+            </>
+          )}
+        </View>
+
+        <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Body Part Frequency</Text>
           {relevantBodyParts.length === 0 ? (
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>No body parts found in your plans or history</Text>
@@ -281,53 +248,6 @@ export default function ProgressScreen() {
             })
           )}
         </View>
-
-        {trainingDays.length > 0 && (
-          <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Training Days</Text>
-              <Pressable onPress={() => router.push({ pathname: '/history', params: { period } })}>
-                <Text style={[styles.seeAll, { color: colors.primary }]}>Show all</Text>
-              </Pressable>
-            </View>
-
-            {trainingDays.map((row, idx) => {
-              const isLast = idx === trainingDays.length - 1;
-              return (
-                <Pressable
-                  key={row.dayId}
-                  style={[
-                    styles.dayRow,
-                    !isLast && { borderBottomWidth: 1, borderBottomColor: colors.border },
-                  ]}
-                  onPress={() => router.push(`/session/${row.dayId}`)}
-                >
-                  <View style={styles.dayInfo}>
-                    <Text style={[styles.dayName, { color: colors.foreground }]}>{row.day?.dayName ?? 'Workout Day'}</Text>
-                    {row.plan && <Text style={[styles.dayPlan, { color: colors.mutedForeground }]}>{row.plan.name}</Text>}
-                    <View style={styles.dayBarWrap}>
-                      <View style={[styles.dayBarBg, { backgroundColor: colors.secondary }]}>
-                        <View style={[styles.dayBarFill, { width: `${row.lastPct * 100}%`, backgroundColor: row.lastPct >= 1 ? '#22c55e' : colors.primary }]} />
-                      </View>
-                      <Text style={[styles.dayBarLabel, { color: colors.mutedForeground }]}>{row.lastCompleted}/{row.totalExercises}</Text>
-                    </View>
-                    <View style={styles.dayMeta}>
-                      <View style={styles.metaChip}>
-                        <Feather name="repeat" size={11} color={colors.mutedForeground} />
-                        <Text style={[styles.metaChipText, { color: colors.mutedForeground }]}>{row.totalSessions}×</Text>
-                      </View>
-                      <View style={styles.metaChip}>
-                        <Feather name="clock" size={11} color={colors.mutedForeground} />
-                        <Text style={[styles.metaChipText, { color: colors.mutedForeground }]}>{formatRelativeDate(row.lastSession.startedAt)}</Text>
-                      </View>
-                    </View>
-                  </View>
-                  <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
 
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Personal Records</Text>
@@ -362,9 +282,6 @@ export default function ProgressScreen() {
 
 const styles = StyleSheet.create({
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     paddingHorizontal: 20,
     paddingBottom: 16,
     paddingTop: 4,
@@ -372,7 +289,7 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 28, fontWeight: '700', letterSpacing: -0.5 },
   periodToggle: { flexDirection: 'row', borderRadius: 20, padding: 3, gap: 2, flexWrap: 'wrap' },
-  periodBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 18 },
+  periodBtn: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 18 },
   periodText: { fontSize: 13, fontWeight: '600' },
   content: { paddingHorizontal: 20, gap: 16 },
   statsRow: { flexDirection: 'row', gap: 10 },
@@ -399,22 +316,9 @@ const styles = StyleSheet.create({
   barFill: { height: '100%', borderRadius: 4 },
   barCount: { width: 24, fontSize: 12, textAlign: 'right' },
 
-  dayRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 14,
-  },
-  dayInfo: { flex: 1, gap: 6 },
-  dayName: { fontSize: 15, fontWeight: '700' },
-  dayPlan: { fontSize: 12 },
-  dayBarWrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dayBarBg: { flex: 1, height: 5, borderRadius: 3, overflow: 'hidden' },
-  dayBarFill: { height: '100%', borderRadius: 3 },
-  dayBarLabel: { fontSize: 11, minWidth: 32, textAlign: 'right' },
-  dayMeta: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  metaChip: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  metaChipText: { fontSize: 11 },
+  reportRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  reportValue: { width: '22%', textAlign: 'right', fontWeight: '600', fontVariant: ['tabular-nums'] },
+  reportLabel: { fontSize: 12, fontWeight: '600' },
 
   prRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   prIconWrap: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },

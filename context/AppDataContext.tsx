@@ -1,8 +1,10 @@
+import { sortedWeights } from '@/data/measurements';
+import { addExercises } from '@/data/trainingDay';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
-import type { BodyPartMeasurement, MeasurementSite } from '@/types';
-import { AppStore, BodyPartBlock, BodyWeightMeasurement, ExerciseCompletion, Exercise, PRRecord, SetLog, WorkoutDay, WorkoutDayExercise, WorkoutPlan, WorkoutSession } from '@/types';
+import type { BodyPartMeasurement } from '@/types';
+import { AppStore, BodyWeightMeasurement, ExerciseCompletion, Exercise, PRRecord, SetLog, WorkoutDay, WorkoutDayExercise, WorkoutPlan, WorkoutSession } from '@/types';
 import { initDB, loadFullStore, saveFullStore, generateSQLBackup, executeSQLBackup } from './database';
 
 const STORE_KEY = 'gymix_store_v1';
@@ -58,15 +60,17 @@ interface AppDataContextType {
   deleteDay: (id: string) => void;
 
   // Body Part Blocks
-  createBodyPartBlock: (workoutDayId: string, bodyPartId: string) => BodyPartBlock;
-  deleteBodyPartBlock: (id: string) => void;
+  renameGroup: (id: string, name: string) => void;
+  moveToGroup: (id: string, blockId: string) => void;
+  addDayExercises: (dayId: string, ids: string[], blockId?: string) => void;
   reorderBodyPartBlocks: (dayId: string, orderedIds: string[]) => void;
 
   // Workout Day Exercises
-  addExerciseToBlock: (bodyPartBlockId: string, exerciseId: string, targetSets?: number, targetReps?: number) => WorkoutDayExercise;
   updateWorkoutDayExercise: (id: string, updates: Partial<WorkoutDayExercise>) => void;
   removeExerciseFromBlock: (id: string) => void;
   reorderExercisesInBlock: (blockId: string, orderedIds: string[]) => void;
+  createSuperset: (dayId: string, exerciseIds: string[]) => void;
+  removeSuperset: (supersetId: string) => void;
 
   // Sessions
   startSession: (workoutDayId: string) => WorkoutSession;
@@ -83,7 +87,7 @@ interface AppDataContextType {
   getSetLogsForSession: (sessionId: string, exerciseId: string) => SetLog[];
   addBodyWeightLog: (weight: number, date?: string, note?: string) => BodyWeightMeasurement;
   deleteBodyWeightLog: (id: string) => void;
-  addBodyPartMeasurement: (site: MeasurementSite, centimeters: number, date: string) => void;
+  addBodyPartMeasurements: (entries: Omit<BodyPartMeasurement, 'id'>[]) => void;
   deleteBodyPartMeasurement: (id: string) => void;
   updateProfile: (updates: Partial<AppStore['settings']['profile']>) => void;
 
@@ -222,7 +226,21 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   }, [store, isLoaded, queuePersist]);
 
   const update = useCallback((updater: (s: AppStore) => AppStore) => {
-    setStore(prev => updater(prev));
+    setStore(prev => {
+      let next = updater(prev);
+      if (next.workoutDayExercises.length < prev.workoutDayExercises.length) {
+        const occupied = new Set(next.workoutDayExercises.map(e => e.bodyPartBlockId));
+        const emptied = new Set(prev.workoutDayExercises.filter(e => !occupied.has(e.bodyPartBlockId)).map(e => e.bodyPartBlockId));
+        next = { ...next, bodyPartBlocks: next.bodyPartBlocks.filter(b => !emptied.has(b.id)) };
+      }
+      const grouped = next.workoutDayExercises.filter(e => e.supersetId);
+      const counts = new Map<string, number>();
+      grouped.forEach(e => counts.set(e.supersetId!, (counts.get(e.supersetId!) ?? 0) + 1));
+      if (grouped.every(e => counts.get(e.supersetId!) === 2)) return next;
+      return { ...next, workoutDayExercises: next.workoutDayExercises.map(e =>
+        e.supersetId && counts.get(e.supersetId) !== 2 ? { ...e, supersetId: undefined } : e
+      ) };
+    });
   }, []);
 
   const createPlan = useCallback((name: string, description: string): WorkoutPlan => {
@@ -296,43 +314,30 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     });
   }, [update]);
 
-  const createBodyPartBlock = useCallback((workoutDayId: string, bodyPartId: string): BodyPartBlock => {
-    const block: BodyPartBlock = {
-      id: genId(),
-      workoutDayId,
-      bodyPartId,
-      sequence: 0,
-    };
-    update(s => {
-      const dayBlocks = s.bodyPartBlocks.filter(b => b.workoutDayId === workoutDayId);
-      const sequence = dayBlocks.reduce((next, current) => Math.max(next, current.sequence + 1), 0);
-      return { ...s, bodyPartBlocks: [...s.bodyPartBlocks, { ...block, sequence }] };
-    });
-    return block;
+  const renameGroup = useCallback((id: string, name: string) => {
+    const groupName = name.trim();
+    if (!groupName) return;
+    update(s => ({ ...s, bodyPartBlocks: s.bodyPartBlocks.map(b => b.id === id ? { ...b, groupName } : b) }));
   }, [update]);
 
-  const deleteBodyPartBlock = useCallback((id: string) => {
-    update(s => ({
-      ...s,
-      bodyPartBlocks: s.bodyPartBlocks.filter(b => b.id !== id),
-      workoutDayExercises: s.workoutDayExercises.filter(e => e.bodyPartBlockId !== id),
-    }));
+  const moveToGroup = useCallback((id: string, blockId: string) => {
+    update(s => {
+      const row = s.workoutDayExercises.find(e => e.id === id);
+      const source = s.bodyPartBlocks.find(b => b.id === row?.bodyPartBlockId);
+      const target = s.bodyPartBlocks.find(b => b.id === blockId);
+      if (!source || !target || source.id === blockId || source.workoutDayId !== target.workoutDayId) return s;
+      const orderIndex = s.workoutDayExercises.filter(e => e.bodyPartBlockId === blockId)
+        .reduce((next, e) => Math.max(next, e.orderIndex + 1), 0);
+      const workoutDayExercises = s.workoutDayExercises.map(e =>
+        e.id === id ? { ...e, bodyPartBlockId: blockId, orderIndex } : e);
+      const occupied = workoutDayExercises.some(e => e.bodyPartBlockId === source.id);
+      return { ...s, workoutDayExercises,
+        bodyPartBlocks: occupied ? s.bodyPartBlocks : s.bodyPartBlocks.filter(b => b.id !== source.id) };
+    });
   }, [update]);
 
-  const addExerciseToBlock = useCallback((bodyPartBlockId: string, exerciseId: string, targetSets = 3, targetReps = 10): WorkoutDayExercise => {
-    const wde: WorkoutDayExercise = {
-      id: genId(),
-      bodyPartBlockId,
-      exerciseId,
-      orderIndex: 0,
-      targetSets,
-      targetReps,
-    };
-    update(s => {
-      const blockExercises = s.workoutDayExercises.filter(e => e.bodyPartBlockId === bodyPartBlockId);
-      return { ...s, workoutDayExercises: [...s.workoutDayExercises, { ...wde, orderIndex: blockExercises.length }] };
-    });
-    return wde;
+  const addDayExercises = useCallback((dayId: string, ids: string[], blockId?: string) => {
+    update(s => addExercises(s, dayId, ids, blockId, genId));
   }, [update]);
 
   const updateWorkoutDayExercise = useCallback((id: string, updates: Partial<WorkoutDayExercise>) => {
@@ -341,6 +346,25 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const removeExerciseFromBlock = useCallback((id: string) => {
     update(s => ({ ...s, workoutDayExercises: s.workoutDayExercises.filter(e => e.id !== id) }));
+  }, [update]);
+
+  const createSuperset = useCallback((dayId: string, exerciseIds: string[]) => {
+    const supersetId = genId();
+    update(s => {
+      const blockIds = new Set(s.bodyPartBlocks.filter(b => b.workoutDayId === dayId).map(b => b.id));
+      const selected = s.workoutDayExercises.filter(e => exerciseIds.includes(e.id));
+      if (selected.length !== 2 || selected.some(e => e.supersetId || !blockIds.has(e.bodyPartBlockId)) ||
+          selected[0].exerciseId === selected[1].exerciseId) return s;
+      return { ...s, workoutDayExercises: s.workoutDayExercises.map(e =>
+        exerciseIds.includes(e.id) ? { ...e, supersetId } : e
+      ) };
+    });
+  }, [update]);
+
+  const removeSuperset = useCallback((supersetId: string) => {
+    update(s => ({ ...s, workoutDayExercises: s.workoutDayExercises.map(e =>
+      e.supersetId === supersetId ? { ...e, supersetId: undefined } : e
+    ) }));
   }, [update]);
 
   const reorderExercisesInBlock = useCallback((blockId: string, orderedIds: string[]) => {
@@ -520,8 +544,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     };
     update(s => {
       const nextMeasurements = [...(s.measurements ?? []), log];
-      const sorted = [...nextMeasurements].sort((a, b) => b.date.localeCompare(a.date));
-      const latestWeight = sorted[0]?.weight ?? undefined;
+      const latestWeight = sortedWeights(nextMeasurements).at(-1)?.weight;
       return {
         ...s,
         measurements: nextMeasurements,
@@ -540,8 +563,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const deleteBodyWeightLog = useCallback((id: string) => {
     update(s => {
       const nextMeasurements = (s.measurements ?? []).filter(m => m.id !== id);
-      const sorted = [...nextMeasurements].sort((a, b) => b.date.localeCompare(a.date));
-      const latestWeight = sorted[0]?.weight ?? undefined;
+      const latestWeight = sortedWeights(nextMeasurements).at(-1)?.weight;
       return {
         ...s,
         measurements: nextMeasurements,
@@ -621,11 +643,12 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     }));
   }, [update]);
 
-  const addBodyPartMeasurement = useCallback((site: MeasurementSite, centimeters: number, date: string) => {
-    const log: BodyPartMeasurement = { id: genId(), site, centimeters, date };
+  const addBodyPartMeasurements = useCallback((entries: Omit<BodyPartMeasurement, 'id'>[]) => {
+    if (!entries.length) return;
+    const logs = entries.map(entry => ({ ...entry, id: genId() }));
     update(s => ({
       ...s,
-      settings: { ...s.settings, bodyPartMeasurements: [...(s.settings.bodyPartMeasurements ?? []), log] },
+      settings: { ...s.settings, bodyPartMeasurements: [...(s.settings.bodyPartMeasurements ?? []), ...logs] },
     }));
   }, [update]);
 
@@ -693,13 +716,15 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       createDay,
       updateDay,
       deleteDay,
-      createBodyPartBlock,
-      deleteBodyPartBlock,
+      renameGroup,
+      moveToGroup,
+      addDayExercises,
       reorderBodyPartBlocks,
-      addExerciseToBlock,
       updateWorkoutDayExercise,
       removeExerciseFromBlock,
       reorderExercisesInBlock,
+      createSuperset,
+      removeSuperset,
       startSession,
       completeSession,
       cancelSession,
@@ -720,7 +745,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       importSQL,
       addBodyWeightLog,
       deleteBodyWeightLog,
-      addBodyPartMeasurement,
+      addBodyPartMeasurements,
       deleteBodyPartMeasurement,
       updateProfile,
     }}>

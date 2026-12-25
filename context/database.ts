@@ -53,7 +53,8 @@ export const initDB = async () => {
       id TEXT PRIMARY KEY,
       workoutDayId TEXT,
       bodyPartId TEXT,
-      sequence INTEGER
+      sequence INTEGER,
+      groupName TEXT
     );
     CREATE TABLE IF NOT EXISTS custom_exercises (
       id TEXT PRIMARY KEY,
@@ -71,7 +72,8 @@ export const initDB = async () => {
       orderIndex INTEGER,
       targetSets INTEGER,
       targetReps INTEGER,
-      targetWeight REAL
+      targetWeight REAL,
+      supersetId TEXT
     );
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
@@ -128,6 +130,14 @@ export const initDB = async () => {
   } catch (_) {
     // Column already exists — safe to ignore
   }
+  const blockColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(body_part_blocks)');
+  if (!blockColumns.some(column => column.name === 'groupName')) {
+    await db.execAsync('ALTER TABLE body_part_blocks ADD COLUMN groupName TEXT');
+  }
+  const dayExerciseColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(workout_day_exercises)');
+  if (!dayExerciseColumns.some(column => column.name === 'supersetId')) {
+    await db.execAsync('ALTER TABLE workout_day_exercises ADD COLUMN supersetId TEXT');
+  }
   const setLogColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(set_logs)');
   if (!setLogColumns.some(column => column.name === 'loadType')) {
     await db.execAsync("ALTER TABLE set_logs ADD COLUMN loadType TEXT DEFAULT 'weight'");
@@ -177,8 +187,8 @@ export const saveFullStore = async (store: AppStore) => {
 
       for (const b of store.bodyPartBlocks) {
         await tx.runAsync(
-          'INSERT INTO body_part_blocks VALUES (?, ?, ?, ?)',
-          [b.id, b.workoutDayId, b.bodyPartId, b.sequence]
+          'INSERT INTO body_part_blocks (id, workoutDayId, bodyPartId, sequence, groupName) VALUES (?, ?, ?, ?, ?)',
+          [b.id, b.workoutDayId, b.bodyPartId, b.sequence, b.groupName ?? null]
         );
       }
 
@@ -191,8 +201,8 @@ export const saveFullStore = async (store: AppStore) => {
 
       for (const de of store.workoutDayExercises) {
         await tx.runAsync(
-          'INSERT INTO workout_day_exercises VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [de.id, de.bodyPartBlockId, de.exerciseId, de.orderIndex, de.targetSets, de.targetReps, de.targetWeight || 0]
+          'INSERT INTO workout_day_exercises (id, bodyPartBlockId, exerciseId, orderIndex, targetSets, targetReps, targetWeight, supersetId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [de.id, de.bodyPartBlockId, de.exerciseId, de.orderIndex, de.targetSets, de.targetReps, de.targetWeight || 0, de.supersetId ?? null]
         );
       }
 
@@ -274,7 +284,7 @@ export const loadFullStore = async (): Promise<AppStore | null> => {
       plans: plans.map(p => ({ ...p, active: p.active === 1 })),
       days,
       bodyPartBlocks: blocks,
-      workoutDayExercises: dayEx,
+      workoutDayExercises: dayEx.map(e => ({ ...e, supersetId: e.supersetId ?? undefined })),
       sessions: sessions.map(s => ({ ...s, completedAt: s.completedAt || undefined })),
       completions: completions.map(c => ({ ...c, completed: c.completed === 1, completedAt: c.completedAt || undefined })),
       setLogs: logs.map(log => ({ ...log, bodyWeight: log.bodyWeight ?? undefined })),
@@ -299,9 +309,9 @@ export const generateSQLBackup = async (store: AppStore): Promise<string> => {
   const tables = [
     { name: 'plans', data: store.plans, mapping: (p: any) => `('${p.id}', '${esc(p.name)}', '${esc(p.description)}', ${p.active ? 1 : 0}, '${p.createdAt}', '${p.updatedAt}')` },
     { name: 'days', data: store.days, mapping: (d: any) => `('${d.id}', '${d.planId}', ${d.dayIndex}, '${esc(d.dayName)}')` },
-    { name: 'body_part_blocks', data: store.bodyPartBlocks, mapping: (b: any) => `('${b.id}', '${b.workoutDayId}', '${b.bodyPartId}', ${b.sequence})` },
+    { name: 'body_part_blocks', columns: ' (id, workoutDayId, bodyPartId, sequence, groupName)', data: store.bodyPartBlocks, mapping: (b: any) => `('${b.id}', '${b.workoutDayId}', '${b.bodyPartId}', ${b.sequence}, ${b.groupName ? "'" + esc(b.groupName) + "'" : "NULL"})` },
     { name: 'custom_exercises', data: store.customExercises, mapping: (e: any) => `('${e.id}', '${esc(e.name)}', '${e.bodyPartId}', '${e.equipmentType}', ${e.isCustom ? 1 : 0}, '${esc(e.notes || '')}', '${esc(JSON.stringify(e.targetMuscles ?? []))}')` },
-    { name: 'workout_day_exercises', data: store.workoutDayExercises, mapping: (de: any) => `('${de.id}', '${de.bodyPartBlockId}', '${de.exerciseId}', ${de.orderIndex}, ${de.targetSets}, ${de.targetReps}, ${de.targetWeight || 0})` },
+    { name: 'workout_day_exercises', columns: ' (id, bodyPartBlockId, exerciseId, orderIndex, targetSets, targetReps, targetWeight, supersetId)', data: store.workoutDayExercises, mapping: (de: any) => `('${de.id}', '${de.bodyPartBlockId}', '${de.exerciseId}', ${de.orderIndex}, ${de.targetSets}, ${de.targetReps}, ${de.targetWeight || 0}, ${de.supersetId ? "'" + esc(de.supersetId) + "'" : 'NULL'})` },
     { name: 'completions', data: store.completions, mapping: (c: any) => `('${c.id}', '${c.sessionId}', '${c.workoutDayExerciseId}', ${c.completed ? 1 : 0}, '${c.completedAt || ''}')` },
     { name: 'set_logs', columns: ' (id, sessionId, exerciseId, setNumber, reps, weight, loadType, bodyWeight)', data: store.setLogs, mapping: (l: any) => `('${l.id}', '${l.sessionId}', '${l.exerciseId}', ${l.setNumber}, ${l.reps}, ${l.weight}, '${l.loadType === 'bodyweight' ? 'bodyweight' : 'weight'}', ${l.bodyWeight ?? 'NULL'})` },
     { name: 'pr_records', data: store.prRecords, mapping: (pr: any) => `('${pr.id}', '${pr.exerciseId}', '${pr.date}', '${pr.type}', ${pr.value}, '${pr.unit}', '${esc(pr.note || '')}')` },
@@ -326,7 +336,10 @@ export const executeSQLBackup = async (sql: string): Promise<boolean> => {
   const db = await getDatabase();
   if (!db) return false;
   try {
-    const compatibleSql = sql.replace(/^INSERT INTO set_logs VALUES\b/gm, 'INSERT INTO set_logs (id, sessionId, exerciseId, setNumber, reps, weight) VALUES');
+    const compatibleSql = sql
+      .replace(/^INSERT INTO body_part_blocks VALUES\b/gm, 'INSERT INTO body_part_blocks (id, workoutDayId, bodyPartId, sequence) VALUES')
+      .replace(/^INSERT INTO workout_day_exercises VALUES\b/gm, 'INSERT INTO workout_day_exercises (id, bodyPartBlockId, exerciseId, orderIndex, targetSets, targetReps, targetWeight) VALUES')
+      .replace(/^INSERT INTO set_logs VALUES\b/gm, 'INSERT INTO set_logs (id, sessionId, exerciseId, setNumber, reps, weight) VALUES');
     await db.execAsync(compatibleSql);
     return true;
   } catch (e) {

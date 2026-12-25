@@ -2,7 +2,7 @@
   "expo": {
     "name": "Gymix",
     "slug": "gymix",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "gymix",
@@ -11,6 +11,7 @@
       "supportsTablet": false
     },
     "android": {
+      "versionCode": 2,
       "backgroundColor": "#111218",
       "package": "com.workoutbuilder.gymix",
       "permissions": [

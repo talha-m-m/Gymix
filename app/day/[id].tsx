@@ -1,3 +1,4 @@
+import { groupTitle } from '@/data/trainingDay';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -22,8 +23,9 @@ import DraggableFlatList, {
 import { AnimatedPressable } from '@/components/ui/AnimatedPressable';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useAppData } from '@/context/AppDataContext';
-import { BODY_PARTS, getBodyPartColor, getExerciseBodyPartIds, matchesExerciseSearch } from '@/data/bodyParts';
+import { BODY_PARTS, getBodyPart, getBodyPartColor, getExerciseBodyPartIds, matchesExerciseSearch } from '@/data/bodyParts';
 import { EXERCISE_LIBRARY } from '@/data/exerciseLibrary';
+import { getDayExercises, getSupersetPartner } from '@/data/supersets';
 import { useColors } from '@/hooks/useColors';
 import { WorkoutDayExercise } from '@/types';
 
@@ -36,20 +38,23 @@ export default function DayDetailScreen() {
 
   const {
     store,
-    createBodyPartBlock,
-    deleteBodyPartBlock,
-    addExerciseToBlock,
+    addDayExercises,
+    renameGroup,
+    moveToGroup,
     removeExerciseFromBlock,
     reorderExercisesInBlock,
     reorderBodyPartBlocks,
+    createSuperset,
+    removeSuperset,
   } = useAppData();
 
-  const [showBodyPartModal, setShowBodyPartModal] = useState(false);
-  const [showExerciseModal, setShowExerciseModal] = useState<string | null>(null);
+  const [picker, setPicker] = useState<{ blockId?: string } | null>(null);
   const [filterBpId, setFilterBpId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [groupName, setGroupName] = useState('');
+  const [actionId, setActionId] = useState<string | null>(null);
   const [exSearch, setExSearch] = useState('');
   const [selectedExerciseIds, setSelectedExerciseIds] = useState<string[]>([]);
-  const [deleteBlockConfirm, setDeleteBlockConfirm] = useState<string | null>(null);
 
   const day = useMemo(
     () => (dayId ? store.days.find(d => d.id === dayId) : undefined),
@@ -71,10 +76,12 @@ export default function DayDetailScreen() {
     [store.customExercises]
   );
 
-  const currentBlockBpIds = useMemo(
-    () => new Set(blocks.map(b => b.bodyPartId)),
-    [blocks]
-  );
+  const dayExercises = getDayExercises(blocks, store.workoutDayExercises);
+  const actionRow = dayExercises.find(row => row.id === actionId);
+  const partners = actionRow && !actionRow.supersetId
+    ? dayExercises.filter(e => !e.supersetId && e.exerciseId !== actionRow.exerciseId)
+    : [];
+  const pickerGroup = blocks.find(b => b.id === picker?.blockId);
 
   const filteredExercises = useMemo(() => {
     return allExercises.filter(ex => {
@@ -95,22 +102,17 @@ export default function DayDetailScreen() {
     void Haptics.selectionAsync();
   }
 
-  function handleAddBodyPart(bodyPartId: string) {
-    if (blocks.some(b => b.bodyPartId === bodyPartId)) {
-      setShowBodyPartModal(false);
-      return;
-    }
-
-    createBodyPartBlock(dayId, bodyPartId);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setShowBodyPartModal(false);
-  }
-
-  function openExerciseModal(blockId: string, bpId: string) {
-    setFilterBpId(bpId);
+  function openExerciseModal(blockId?: string) {
+    setFilterBpId(null);
     setSelectedExerciseIds([]);
     setExSearch('');
-    setShowExerciseModal(blockId);
+    setPicker({ blockId });
+  }
+
+  function saveName() {
+    if (!editing || !groupName.trim()) return;
+    renameGroup(editing, groupName);
+    setEditing(null);
   }
 
   function toggleExerciseSelection(exerciseId: string) {
@@ -126,28 +128,18 @@ export default function DayDetailScreen() {
   }
 
   function handleConfirmAdd() {
-    if (!showExerciseModal || selectedExerciseIds.length === 0) return;
-
-    selectedExerciseIds.forEach(exId => {
-      addExerciseToBlock(showExerciseModal, exId);
-    });
-
+    if (!picker || !selectedExerciseIds.length) return;
+    addDayExercises(dayId, selectedExerciseIds, picker.blockId);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setShowExerciseModal(null);
+    setPicker(null);
     setSelectedExerciseIds([]);
   }
 
-  function confirmDeleteBlock() {
-    if (deleteBlockConfirm) {
-      deleteBodyPartBlock(deleteBlockConfirm);
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    }
-    setDeleteBlockConfirm(null);
-  }
-
-  function renderExerciseItem(blockId: string, bpColor: string) {
+  function renderExerciseItem(bpColor: string) {
     return ({ item: wde, drag, isActive }: RenderItemParams<WorkoutDayExercise>) => {
       const ex = allExercises.find(e => e.id === wde.exerciseId);
+      const partner = getSupersetPartner(wde, dayExercises);
+      const muscle = getBodyPart(ex ? getExerciseBodyPartIds(ex)[0] : 'fullbody');
 
       return (
         <View
@@ -158,35 +150,27 @@ export default function DayDetailScreen() {
           ]}
         >
           <View style={styles.exRowLeft}>
-            <View
-              style={[
-                styles.exBodyIcon,
-                {
-                  backgroundColor: getBodyPartColor(ex?.bodyPartId ?? 'core') + '18',
-                  borderColor: getBodyPartColor(ex?.bodyPartId ?? 'core') + '35',
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.exBodyDot,
-                  { backgroundColor: getBodyPartColor(ex?.bodyPartId ?? 'core') },
-                ]}
-              />
-            </View>
-
+            <View style={[styles.bpDot, { backgroundColor: muscle?.color ?? bpColor }]} />
             <View style={styles.exInfo}>
               <Text style={[styles.exName, { color: colors.foreground }]}>
                 {ex?.name ?? 'Exercise'}
               </Text>
               <Text style={[styles.exTarget, { color: colors.mutedForeground }]}>
-                {wde.targetSets} sets × {wde.targetReps} reps
+                {muscle?.name} · {wde.targetSets} sets × {wde.targetReps} reps
               </Text>
+              {partner && (
+                <Pressable onPress={() => removeSuperset(wde.supersetId!)} accessibilityLabel="Unlink superset">
+                  <Text style={[styles.exTarget, { color: colors.primary, marginTop: 4 }]}>
+                    Superset · {allExercises.find(e => e.id === partner.exerciseId)?.name}  ×
+                  </Text>
+                </Pressable>
+              )}
             </View>
           </View>
 
-          <Pressable onPress={() => removeExerciseFromBlock(wde.id)} hitSlop={10}>
-            <Feather name="trash-2" size={14} color={colors.mutedForeground} />
+          <Pressable accessibilityRole="button" accessibilityLabel={'Options for ' + ex?.name}
+            onPress={() => setActionId(wde.id)} hitSlop={8}>
+            <Feather name="more-horizontal" size={21} color={colors.mutedForeground} />
           </Pressable>
 
           <Pressable
@@ -218,20 +202,27 @@ export default function DayDetailScreen() {
         </Pressable>
       </View>
 
+      <View style={styles.tools}>
+        <AnimatedPressable style={[styles.action, { backgroundColor: colors.primary }]} onPress={() => openExerciseModal()}>
+          <Feather name="plus" size={17} color="#fff" />
+          <Text style={[styles.actionText, { color: '#fff' }]}>Add Exercise</Text>
+        </AnimatedPressable>
+      </View>
       <NestableScrollContainer
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 80 }]}
         showsVerticalScrollIndicator={false}
       >
         {blocks.length === 0 ? (
           <EmptyState
             icon="layers"
-            title="No body parts yet"
-            subtitle="Add body part sections to organize your exercises"
+            title="Build your workout"
+            subtitle="Select exercises together to create your first group."
           />
         ) : (
           blocks.map((block, index) => {
-            const bp = BODY_PARTS.find(b => b.id === block.bodyPartId);
-            const bpColor = getBodyPartColor(block.bodyPartId);
+            const title = groupTitle(block);
+            const bpColor = block.bodyPartId ? getBodyPartColor(block.bodyPartId) : colors.primary;
             const exercises = store.workoutDayExercises
               .filter(e => e.bodyPartBlockId === block.id)
               .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -243,15 +234,34 @@ export default function DayDetailScreen() {
               >
                 <View style={[styles.blockHeader, { borderBottomColor: colors.border }]}>
                   <View style={[styles.bpDot, { backgroundColor: bpColor }]} />
-                  <Text style={[styles.blockTitle, { color: colors.foreground }]}>
-                    {bp?.name ?? block.bodyPartId}
-                  </Text>
+                  {editing === block.id ? (
+                    <>
+                      <TextInput autoFocus selectTextOnFocus accessibilityLabel="Group name"
+                        value={groupName} onChangeText={setGroupName} maxLength={48}
+                        returnKeyType="done" onSubmitEditing={saveName}
+                        placeholder="Group name" placeholderTextColor={colors.mutedForeground}
+                        style={[styles.blockTitle, { color: colors.foreground, borderBottomWidth: 1, borderColor: colors.primary, paddingVertical: 4 }]} />
+                      <Pressable accessibilityLabel="Cancel rename" onPress={() => setEditing(null)} hitSlop={6}>
+                        <Feather name="x" size={20} color={colors.mutedForeground} />
+                      </Pressable>
+                      <Pressable accessibilityLabel="Save group name" disabled={!groupName.trim()} onPress={saveName} hitSlop={6}>
+                        <Feather name="check" size={22} color={groupName.trim() ? colors.primary : colors.border} />
+                      </Pressable>
+                    </>
+                  ) : (
+                    <Pressable accessibilityRole="button" accessibilityLabel={'Rename ' + title}
+                      style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                      onPress={() => { setGroupName(title); setEditing(block.id); }}>
+                      <Text style={[styles.blockTitle, { flex: undefined, flexShrink: 1, color: colors.foreground }]}>{title}</Text>
+                      <Feather name="edit-2" size={13} color={colors.mutedForeground} />
+                    </Pressable>
+                  )}
 
-                  {([-1, 1] as const).map(offset => {
+                  {editing !== block.id && blocks.length > 1 && ([-1, 1] as const).map(offset => {
                     const disabled = index + offset < 0 || index + offset >= blocks.length;
                     return (
                       <Pressable key={offset} accessibilityRole="button"
-                        accessibilityLabel={`Move ${bp?.name ?? block.bodyPartId} ${offset === -1 ? 'up' : 'down'}`}
+                        accessibilityLabel={`Move ${title} ${offset === -1 ? 'up' : 'down'}`}
                         disabled={disabled} hitSlop={6}
                         onPress={() => moveBlock(index, offset)}>
                         <Feather name={offset === -1 ? 'chevron-up' : 'chevron-down'} size={21}
@@ -260,22 +270,22 @@ export default function DayDetailScreen() {
                     );
                   })}
 
-                  <Pressable onPress={() => setDeleteBlockConfirm(block.id)} hitSlop={10}>
-                    <Feather name="x" size={16} color={colors.mutedForeground} />
-                  </Pressable>
+                  {editing !== block.id && <Pressable accessibilityRole="button" accessibilityLabel={'Add exercise to ' + title} onPress={() => openExerciseModal(block.id)} hitSlop={8}>
+                    <Feather name="plus" size={20} color={colors.primary} />
+                  </Pressable>}
                 </View>
 
                 {exercises.length === 0 ? (
                   <View style={styles.emptyExerciseWrap}>
                     <Text style={[styles.emptyExerciseText, { color: colors.mutedForeground }]}>
-                      No exercises in this section yet
+                      Tap + to add exercises
                     </Text>
                   </View>
                 ) : (
                   <DraggableFlatList
                     data={exercises}
                     keyExtractor={item => item.id}
-                    renderItem={renderExerciseItem(block.id, bpColor)}
+                    renderItem={renderExerciseItem(bpColor)}
                     onDragEnd={({ data }) => {
                       reorderExercisesInBlock(block.id, data.map(e => e.id));
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -285,81 +295,52 @@ export default function DayDetailScreen() {
                   />
                 )}
 
-                <Pressable
-                  style={[styles.addExBtn, { borderColor: bpColor + '40' }]}
-                  onPress={() => openExerciseModal(block.id, block.bodyPartId)}
-                >
-                  <Feather name="plus" size={14} color={bpColor} />
-                  <Text style={[styles.addExText, { color: bpColor }]}>Add Exercise</Text>
-                </Pressable>
               </View>
             );
           })
         )}
-
-        <AnimatedPressable
-          style={[
-            styles.addBlockBtn,
-            { backgroundColor: colors.primary + '15', borderColor: colors.primary + '40' },
-          ]}
-          onPress={() => setShowBodyPartModal(true)}
-        >
-          <Feather name="plus" size={18} color={colors.primary} />
-          <Text style={[styles.addBlockText, { color: colors.primary }]}>Add Body Part</Text>
-        </AnimatedPressable>
       </NestableScrollContainer>
 
-      {/* Body Part Picker Modal */}
-      <Modal visible={showBodyPartModal} animationType="slide" presentationStyle="formSheet">
-        <View
-          style={[
-            styles.modal,
-            {
-              backgroundColor: colors.background,
-              paddingTop: Platform.OS === 'android' ? insets.top + 12 : 0,
-            },
-          ]}
-        >
+      <Modal visible={!!actionRow} animationType="slide" presentationStyle="formSheet" onRequestClose={() => setActionId(null)}>
+        <View style={[styles.modal, { backgroundColor: colors.background, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-            <Text style={[styles.modalTitle, { color: colors.foreground }]}>Choose Body Part</Text>
-            <Pressable onPress={() => setShowBodyPartModal(false)} hitSlop={12}>
+            <Text style={[styles.modalTitle, { flex: 1, color: colors.foreground }]}>
+              {allExercises.find(ex => ex.id === actionRow?.exerciseId)?.name}
+            </Text>
+            <Pressable accessibilityLabel="Close" onPress={() => setActionId(null)} hitSlop={10}>
               <Feather name="x" size={22} color={colors.foreground} />
             </Pressable>
           </View>
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={[styles.modalList, { paddingBottom: 80 }]}
-          >
-            {BODY_PARTS.map(bp => {
-              const alreadyAdded = currentBlockBpIds.has(bp.id);
-
-              return (
-                <TouchableOpacity
-                  key={bp.id}
-                  style={[
-                    styles.bpOption,
-                    {
-                      backgroundColor: colors.card,
-                      borderColor: alreadyAdded ? colors.primary : colors.border,
-                      opacity: alreadyAdded ? 0.55 : 1,
-                    },
-                  ]}
-                  onPress={() => handleAddBodyPart(bp.id)}
-                  activeOpacity={0.85}
-                >
-                  <View style={[styles.bpOptionDot, { backgroundColor: bp.color }]} />
-                  <Text style={[styles.bpOptionText, { color: colors.foreground }]}>{bp.name}</Text>
-                  {alreadyAdded && <Feather name="check" size={16} color={colors.primary} />}
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          {actionRow && (
+            <ScrollView contentContainerStyle={[styles.modalList, { paddingBottom: insets.bottom + 24 }]}>
+              {blocks.length > 1 && <Text style={[styles.selectHint, { color: colors.mutedForeground }]}>Move to</Text>}
+              {blocks.filter(b => b.id !== actionRow.bodyPartBlockId).map(b => (
+                <Pressable key={b.id} style={[styles.exOption, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  onPress={() => { moveToGroup(actionRow.id, b.id); setActionId(null); }}>
+                  <Feather name="arrow-right" size={17} color={colors.primary} />
+                  <Text style={[styles.blockTitle, { color: colors.foreground }]}>{groupTitle(b)}</Text>
+                </Pressable>
+              ))}
+              {!!partners.length && <Text style={[styles.selectHint, { color: colors.mutedForeground }]}>Create superset with</Text>}
+              {partners.map(row => (
+                <Pressable key={row.id} style={[styles.exOption, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  onPress={() => { createSuperset(dayId, [actionRow.id, row.id]); setActionId(null); }}>
+                  <Feather name="link" size={17} color={colors.primary} />
+                  <Text style={[styles.blockTitle, { color: colors.foreground }]}>{allExercises.find(ex => ex.id === row.exerciseId)?.name}</Text>
+                </Pressable>
+              ))}
+              <Pressable style={[styles.exOption, { borderColor: colors.border }]}
+                onPress={() => { removeExerciseFromBlock(actionRow.id); setActionId(null); }}>
+                <Feather name="trash-2" size={17} color={colors.destructive} />
+                <Text style={[styles.blockTitle, { color: colors.destructive }]}>Remove exercise</Text>
+              </Pressable>
+            </ScrollView>
+          )}
         </View>
       </Modal>
 
       {/* Exercise Picker Modal */}
-      <Modal visible={!!showExerciseModal} animationType="slide" presentationStyle="formSheet">
+      <Modal visible={!!picker} onRequestClose={() => setPicker(null)} animationType="slide" presentationStyle="formSheet">
         <View
           style={[
             styles.modal,
@@ -370,10 +351,10 @@ export default function DayDetailScreen() {
           ]}
         >
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-            <Pressable onPress={() => setShowExerciseModal(null)} hitSlop={12}>
+            <Pressable onPress={() => setPicker(null)} hitSlop={12}>
               <Feather name="x" size={22} color={colors.foreground} />
             </Pressable>
-            <Text style={[styles.modalTitle, { color: colors.foreground }]}>Add Exercises</Text>
+            <Text style={[styles.modalTitle, { color: colors.foreground }]} numberOfLines={1}>Add Exercises</Text>
             <View style={{ width: 34 }} />
           </View>
 
@@ -393,23 +374,32 @@ export default function DayDetailScreen() {
             ) : null}
           </View>
 
+          <View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters} keyboardShouldPersistTaps="handled">
+              {[{ id: '', name: 'All' }, ...BODY_PARTS].map(part => {
+                const active = (filterBpId ?? '') === part.id;
+                return (
+                  <Pressable key={part.id} onPress={() => setFilterBpId(part.id || null)}
+                    style={[styles.chip, { backgroundColor: active ? colors.primary : colors.secondary }]}>
+                    <Text style={[styles.actionText, { color: active ? '#fff' : colors.foreground }]}>{part.name}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
           <Text style={[styles.selectHint, { color: colors.mutedForeground }]}>
-            {filteredExercises.length} exercises
+            {pickerGroup ? groupTitle(pickerGroup) + ' · ' : ''}{filteredExercises.length} exercises
             {selectedExerciseIds.length > 0 ? ` · ${selectedExerciseIds.length} selected` : ''}
           </Text>
 
           <View style={{ flex: 1 }}>
             <ScrollView
               showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
               contentContainerStyle={[styles.modalList, { paddingBottom: 16 }]}
             >
               {filteredExercises.map((ex, idx) => {
-                const alreadyInBlock = showExerciseModal
-                  ? store.workoutDayExercises.some(
-                    e => e.bodyPartBlockId === showExerciseModal && e.exerciseId === ex.id
-                  )
-                  : false;
-
+                const alreadyAdded = dayExercises.some(e => e.exerciseId === ex.id);
                 const selIdx = selectedExerciseIds.indexOf(ex.id);
                 const isSelected = selIdx !== -1;
 
@@ -422,28 +412,28 @@ export default function DayDetailScreen() {
                         backgroundColor: isSelected ? colors.primary + '15' : colors.card,
                         borderColor: isSelected ? colors.primary : colors.border,
                       },
-                      alreadyInBlock && { opacity: 0.45 },
+                      alreadyAdded && { opacity: 0.45 },
                     ]}
-                    onPress={() => !alreadyInBlock && toggleExerciseSelection(ex.id)}
-                    disabled={alreadyInBlock}
+                    onPress={() => !alreadyAdded && toggleExerciseSelection(ex.id)}
+                    disabled={alreadyAdded}
                     activeOpacity={0.7}
                   >
                     <View style={styles.exOptionInfo}>
                       <Text
                         style={[
                           styles.exOptionName,
-                          { color: alreadyInBlock ? colors.mutedForeground : colors.foreground },
+                          { color: alreadyAdded ? colors.mutedForeground : colors.foreground },
                         ]}
                       >
                         {ex.name}
                       </Text>
                       <Text style={[styles.exOptionMeta, { color: colors.mutedForeground }]}>
-                        {ex.equipmentType}
+                        {getBodyPart(getExerciseBodyPartIds(ex)[0])?.name} · {ex.equipmentType}
                         {ex.isCustom ? ' · Custom' : ''}
                       </Text>
                     </View>
 
-                    {alreadyInBlock ? (
+                    {alreadyAdded ? (
                       <View style={[styles.badge, { backgroundColor: colors.secondary }]}>
                         <Feather name="check" size={13} color={colors.primary} />
                       </View>
@@ -467,7 +457,7 @@ export default function DayDetailScreen() {
             ]}
           >
             {selectedExerciseIds.length > 0 && (
-              <Text style={[styles.footerHint, { color: colors.mutedForeground }]}>
+              <Text numberOfLines={2} style={[styles.footerHint, { color: colors.mutedForeground }]}>
                 Will be added in this order:{' '}
                 {selectedExerciseIds
                   .map((eid, i) => {
@@ -506,34 +496,6 @@ export default function DayDetailScreen() {
         </View>
       </Modal>
 
-      {/* Delete block confirm modal */}
-      <Modal visible={!!deleteBlockConfirm} animationType="fade" transparent>
-        <View style={styles.overlay}>
-          <View style={[styles.confirmCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.confirmIcon, { backgroundColor: colors.destructive + '20' }]}>
-              <Feather name="alert-triangle" size={26} color={colors.destructive} />
-            </View>
-            <Text style={[styles.confirmTitle, { color: colors.foreground }]}>Remove Section?</Text>
-            <Text style={[styles.confirmSub, { color: colors.mutedForeground }]}>
-              This will also remove all exercises in this section.
-            </Text>
-            <View style={styles.confirmBtns}>
-              <Pressable
-                style={[styles.confirmCancel, { borderColor: colors.border }]}
-                onPress={() => setDeleteBlockConfirm(null)}
-              >
-                <Text style={[styles.confirmCancelText, { color: colors.foreground }]}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.confirmRemove, { backgroundColor: colors.destructive }]}
-                onPress={confirmDeleteBlock}
-              >
-                <Text style={styles.confirmRemoveText}>Remove</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
@@ -585,20 +547,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  exBodyIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-  },
-  exBodyDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
   exInfo: { flex: 1 },
   exName: { fontSize: 14, fontWeight: '600' },
   exTarget: { fontSize: 12 },
@@ -609,30 +557,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  addExBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    padding: 12,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    margin: 10,
-    borderRadius: 10,
-  },
-  addExText: { fontSize: 13, fontWeight: '600' },
-
-  addBlockBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    padding: 16,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-  },
-  addBlockText: { fontSize: 15, fontWeight: '600' },
+  tools: { flexDirection: 'row', gap: 10, alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14 },
+  action: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 14, borderRadius: 12 },
+  actionText: { fontSize: 14, fontWeight: '600' },
+  filters: { gap: 8, paddingHorizontal: 16, paddingVertical: 8 },
+  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18 },
 
   modal: { flex: 1 },
   modalHeader: {
@@ -713,45 +642,4 @@ const styles = StyleSheet.create({
   },
   addBtnText: { fontSize: 16, fontWeight: '700' },
 
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  confirmCard: {
-    width: '100%',
-    borderRadius: 20,
-    borderWidth: 1,
-    padding: 28,
-    alignItems: 'center',
-    gap: 12,
-  },
-  confirmIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
-  confirmTitle: { fontSize: 20, fontWeight: '700' },
-  confirmSub: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
-  confirmBtns: { flexDirection: 'row', gap: 12, marginTop: 8, width: '100%' },
-  confirmCancel: {
-    flex: 1,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: 'center',
-  },
-  confirmCancelText: { fontSize: 15, fontWeight: '600' },
-  confirmRemove: {
-    flex: 1,
-    padding: 14,
-    borderRadius: 14,
-    alignItems: 'center',
-  },
-  confirmRemoveText: { color: '#fff', fontSize: 15, fontWeight: '700' },
 });

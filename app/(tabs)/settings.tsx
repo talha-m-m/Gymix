@@ -1,4 +1,5 @@
 import { Feather } from '@expo/vector-icons';
+import appConfig from '@/app.json';
 import { DEFAULT_REST_SECONDS } from '@/types';
 import { Link, useRouter } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
@@ -244,6 +245,17 @@ export default function SettingsScreen() {
           </Pressable>
         </View>
 
+        {/* Library */}
+        <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>LIBRARY</Text>
+          <RowItem
+            icon="book-open"
+            label="Exercise Library"
+            subtitle="Manage standard and custom exercises"
+            onPress={() => router.push('/library')}
+          />
+        </View>
+
         {/* Preferences */}
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>PREFERENCES</Text>
@@ -370,17 +382,6 @@ export default function SettingsScreen() {
 
         </View>
 
-        {/* Library */}
-        <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>LIBRARY</Text>
-          <RowItem
-            icon="book-open"
-            label="Exercise Library"
-            subtitle="Manage standard and custom exercises"
-            onPress={() => router.push('/library')}
-          />
-        </View>
-
         {/* Backup & Restore */}
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>BACKUP & RESTORE</Text>
@@ -398,14 +399,6 @@ export default function SettingsScreen() {
           />
         </View>
 
-        {/* Stats */}
-        <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>DATA</Text>
-          <RowItem icon="clipboard" label="Plans" value={String(store.plans.length)} />
-          <RowItem icon="activity" label="Sessions Completed" value={String(store.sessions.filter(s => s.status === 'completed').length)} />
-          <RowItem icon="award" label="PRs Recorded" value={String(store.prRecords.length)} />
-        </View>
-
         {/* Danger */}
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>DANGER ZONE</Text>
@@ -421,7 +414,7 @@ export default function SettingsScreen() {
             <View style={styles.aboutIdentity}>
               <Text style={[styles.aboutName, { color: colors.foreground }]}>Gymix</Text>
               <Text style={[styles.aboutText, { color: colors.mutedForeground }]}>
-                Developed by <Text style={[styles.developerName, { color: colors.foreground }]}>TMM</Text> · Version 1.0.0
+                Developed by <Text style={[styles.developerName, { color: colors.foreground }]}>TMM</Text> · Version {appConfig.expo.version}
               </Text>
             </View>
           </View>

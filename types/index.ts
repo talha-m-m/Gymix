@@ -29,6 +29,7 @@ export interface BodyPartBlock {
   workoutDayId: string;
   bodyPartId: string;
   sequence: number;
+  groupName?: string;
 }
 
 export interface Exercise {
@@ -49,6 +50,7 @@ export interface WorkoutDayExercise {
   targetSets: number;
   targetReps: number;
   targetWeight?: number;
+  supersetId?: string;
 }
 
 export interface SetLog {

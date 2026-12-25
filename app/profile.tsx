@@ -11,7 +11,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Path } from 'react-native-svg';
+import { useRouter } from 'expo-router';
+import { localDate, sortedWeights, validLogDate } from '@/data/measurements';
 
 import { TopBar } from '@/components/TopBar';
 import { BodyMeasurements } from '@/components/BodyMeasurements';
@@ -59,7 +60,8 @@ const infoStyles = StyleSheet.create({
 export default function ProfileScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { store, updateProfile, addBodyWeightLog, deleteBodyWeightLog } = useAppData();
+  const router = useRouter();
+  const { store, updateProfile, addBodyWeightLog } = useAppData();
 
   const profile = store.settings.profile ?? {};
   const heightUnit: 'ft' | 'cm' = profile.heightUnit ?? 'ft';
@@ -71,7 +73,6 @@ export default function ProfileScreen() {
   const [draftFt, setDraftFt] = useState('');
   const [draftIn, setDraftIn] = useState('');
   const [draftHeightCm, setDraftHeightCm] = useState('');
-  const [draftWeight, setDraftWeight] = useState('');
   const [draftTarget, setDraftTarget] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
 
@@ -81,40 +82,13 @@ export default function ProfileScreen() {
   const focusWeightField = useCallback(() => weightField.current?.focus(), []);
   const closeWeightLog = useCallback(() => setLogOpen(false), []);
   const [logWeight, setLogWeight] = useState('');
-  const [logDate, setLogDate] = useState(new Date().toISOString().slice(0, 10));
+  const [logDate, setLogDate] = useState(localDate(new Date()));
   const [logNote, setLogNote] = useState('');
 
-  const measurements = useMemo(
-    () => [...(store.measurements ?? [])].sort((a, b) => a.date.localeCompare(b.date)),
-    [store.measurements],
-  );
-
-  const chartPoints = useMemo(() => {
-    const values = measurements.map(m => m.weight);
-    if (values.length === 0) return [];
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const range = Math.max(max - min, 1);
-    const width = 240;
-    const height = 120;
-    const paddingX = 12;
-    const paddingY = 12;
-    const plotWidth = width - 2 * paddingX;
-    const plotHeight = height - 2 * paddingY;
-
-    return values.map((v, i) => {
-      const x = values.length === 1 ? width / 2 : paddingX + (i / (values.length - 1)) * plotWidth;
-      const y = paddingY + plotHeight - ((v - min) / range) * plotHeight;
-      return { x, y };
-    });
-  }, [measurements]);
-
-  const path = useMemo(() => {
-    if (chartPoints.length < 2) return '';
-    return chartPoints.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
-  }, [chartPoints]);
-
-  const latest = measurements.at(-1)?.weight;
+  const latest = useMemo(() => sortedWeights(store.measurements).at(-1)?.weight, [store.measurements]);
+  const currentWeight = latest ?? profile.weightKg;
+  const parsedWeight = Number(logWeight.trim().replace(',', '.'));
+  const canLogWeight = Number.isFinite(parsedWeight) && parsedWeight > 0 && validLogDate(logDate);
 
   // ── Open edit mode ──────────────────────────────────────────────────────────
   function openEdit() {
@@ -130,7 +104,6 @@ export default function ProfileScreen() {
       setDraftIn('');
     }
     setDraftHeightCm(profile.heightCm?.toString() ?? '');
-    setDraftWeight(profile.weightKg?.toString() ?? '');
     setDraftTarget(profile.targetWeightKg?.toString() ?? '');
     setDraftNotes(profile.notes ?? '');
     setEditing(true);
@@ -152,7 +125,6 @@ export default function ProfileScreen() {
       name: draftName.trim(),
       heightCm,
       heightUnit: draftHeightUnit,
-      weightKg: draftWeight ? parseFloat(draftWeight) : undefined,
       targetWeightKg: draftTarget ? parseFloat(draftTarget) : undefined,
       notes: draftNotes.trim(),
     });
@@ -162,9 +134,9 @@ export default function ProfileScreen() {
 
   // ── Log body weight ─────────────────────────────────────────────────────────
   function handleAddLog() {
-    const parsed = parseFloat(logWeight);
-    if (isNaN(parsed)) return;
-    addBodyWeightLog(parsed, new Date(logDate).toISOString(), logNote.trim() || undefined);
+    if (!canLogWeight) return;
+    const date = logDate === localDate(new Date()) ? new Date().toISOString() : new Date(logDate).toISOString();
+    addBodyWeightLog(parsedWeight, date, logNote.trim() || undefined);
     setLogWeight('');
     setLogNote('');
     setLogOpen(false);
@@ -218,7 +190,6 @@ export default function ProfileScreen() {
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Personal Details</Text>
             <InfoRow label="Height" value={formatHeight(profile.heightCm, heightUnit)} colors={colors} />
-            <InfoRow label="Current Weight" value={(latest ?? profile.weightKg) ? `${latest ?? profile.weightKg} ${weightUnit}` : '—'} colors={colors} />
             <InfoRow label="Target Weight" value={profile.targetWeightKg ? `${profile.targetWeightKg} ${weightUnit}` : '—'} colors={colors} />
             {profile.notes ? (
               <View style={{ paddingTop: 12 }}>
@@ -320,24 +291,9 @@ export default function ProfileScreen() {
               )}
             </View>
 
-            {/* Weight row */}
-            <View style={styles.twoColRow}>
-              <View style={[styles.field, { flex: 1 }]}>
+            <View style={styles.field}>
                 <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
-                  Current Weight ({weightUnit})
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={draftWeight}
-                  onChangeText={setDraftWeight}
-                  keyboardType="numeric"
-                  placeholder="75"
-                  placeholderTextColor={colors.mutedForeground}
-                />
-              </View>
-              <View style={[styles.field, { flex: 1 }]}>
-                <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
-                  Target ({weightUnit})
+                  Target Weight ({weightUnit})
                 </Text>
                 <TextInput
                   style={inputStyle}
@@ -347,7 +303,6 @@ export default function ProfileScreen() {
                   placeholder="70"
                   placeholderTextColor={colors.mutedForeground}
                 />
-              </View>
             </View>
 
             {/* Notes */}
@@ -380,68 +335,28 @@ export default function ProfileScreen() {
           </View>
         )}
 
-        {/* ── Body-weight history ──────────────────────────────────── */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.cardHeader}>
-            <View>
-              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Body Weight</Text>
-              <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-                {latest ? `Latest: ${latest.toFixed(1).replace(/\.0$/, '')} ${weightUnit}` : 'No logs yet'}
+            <Pressable accessibilityRole="button" accessibilityLabel="View weight logs"
+              onPress={() => router.push('/logs/weight')} style={{ flex: 1, gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Current Weight</Text>
+                <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+              </View>
+              <Text style={{ fontSize: 30, fontWeight: '800', color: colors.foreground }}>
+                {currentWeight ?? '—'} <Text style={{ fontSize: 16, color: colors.mutedForeground }}>{weightUnit}</Text>
               </Text>
-            </View>
-            <Pressable
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Log weight"
               style={[styles.logBtn, { backgroundColor: colors.primary }]}
-              onPress={() => setLogOpen(true)}
-            >
-              <Feather name="plus" size={16} color="#fff" />
+              onPress={() => {
+                setLogDate(localDate(new Date()));
+                setLogOpen(true);
+              }}>
+              <Feather name="plus" size={17} color="#fff" />
               <Text style={styles.logBtnText}>Log</Text>
             </Pressable>
           </View>
-
-          {measurements.length > 0 ? (
-            <>
-              <Svg width="100%" height={120} viewBox="0 0 240 120">
-                {path ? (
-                  <Path
-                    d={path}
-                    stroke={colors.primary}
-                    strokeWidth={3}
-                    fill="none"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                ) : null}
-                {measurements.map((m, i) => {
-                  const pt = chartPoints[i];
-                  if (!pt) return null;
-                  return <Circle key={m.id} cx={pt.x} cy={pt.y} r={4} fill={colors.primary} />;
-                })}
-              </Svg>
-
-              <View style={styles.logList}>
-                {measurements.slice().reverse().map(log => (
-                  <View key={log.id} style={[styles.logRow, { borderBottomColor: colors.border }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.logWeight, { color: colors.foreground }]}>
-                        {log.weight.toFixed(1).replace(/\.0$/, '')} {weightUnit}
-                      </Text>
-                      <Text style={[styles.logMeta, { color: colors.mutedForeground }]}>
-                        {new Date(log.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                        {log.note ? ` · ${log.note}` : ''}
-                      </Text>
-                    </View>
-                    <Pressable onPress={() => deleteBodyWeightLog(log.id)} hitSlop={10}>
-                      <Feather name="trash-2" size={15} color={colors.mutedForeground} />
-                    </Pressable>
-                  </View>
-                ))}
-              </View>
-            </>
-          ) : (
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              No weight logs yet. Tap Log to add your first entry.
-            </Text>
-          )}
         </View>
         <BodyMeasurements />
       </ScrollView>
@@ -486,7 +401,7 @@ export default function ProfileScreen() {
             <Pressable style={[styles.cancelBtn, { borderColor: colors.border }]} onPress={closeWeightLog}>
               <Text style={[styles.cancelBtnText, { color: colors.foreground }]}>Cancel</Text>
             </Pressable>
-            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={handleAddLog}>
+            <Pressable disabled={!canLogWeight} style={[styles.saveBtn, { backgroundColor: colors.primary, opacity: canLogWeight ? 1 : 0.45 }]} onPress={handleAddLog}>
               <Text style={styles.saveBtnText}>Save</Text>
             </Pressable>
           </View>
@@ -534,9 +449,8 @@ const styles = StyleSheet.create({
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
+    alignItems: 'center',
   },
-  cardSub: { fontSize: 12, marginTop: 2 },
   sectionTitle: { fontSize: 16, fontWeight: '700' },
 
   field: { gap: 6 },
@@ -552,7 +466,6 @@ const styles = StyleSheet.create({
   ftRow: { flexDirection: 'row', gap: 10 },
   ftUnit: { fontSize: 11, fontWeight: '600', textAlign: 'center', marginTop: 4 },
 
-  twoColRow: { flexDirection: 'row', gap: 10 },
 
   editActions: { flexDirection: 'row', gap: 10 },
   cancelBtn: { flex: 1, padding: 14, borderRadius: 13, borderWidth: 1, alignItems: 'center' },
@@ -569,17 +482,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   logBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
-
-  logList: { gap: 2 },
-  logRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-  },
-  logWeight: { fontSize: 15, fontWeight: '700' },
-  logMeta: { fontSize: 12, marginTop: 2 },
-  emptyText: { fontSize: 13, textAlign: 'center', paddingVertical: 12 },
 
   modal: {
     width: '100%',

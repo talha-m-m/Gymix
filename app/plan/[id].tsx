@@ -1,3 +1,4 @@
+import { plannedMuscles } from '@/data/trainingDay';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -45,8 +46,8 @@ export default function PlanDetailScreen() {
     ]);
   }
 
-  function getDayBodyParts(dayId: string): string[] {
-    return store.bodyPartBlocks.filter(b => b.workoutDayId === dayId).map(b => b.bodyPartId);
+  function getDayBodyParts(dayId: string) {
+    return plannedMuscles(store, dayId);
   }
 
   function getExerciseCount(dayId: string): number {

@@ -1,3 +1,4 @@
+import { groupTitle } from '@/data/trainingDay';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -9,6 +10,7 @@ import { TopBar } from '@/components/TopBar';
 import { useAppData } from '@/context/AppDataContext';
 import { BODY_PARTS, getBodyPartColor, getExerciseBodyPartIds } from '@/data/bodyParts';
 import { EXERCISE_LIBRARY } from '@/data/exerciseLibrary';
+import { getDayExercises, getSupersetPartner, getWorkoutSections } from '@/data/supersets';
 import { useColors } from '@/hooks/useColors';
 import { DEFAULT_REST_SECONDS, SetLog } from '@/types';
 import { BodyMap, getBodySideForPart } from '@/components/BodyMap';
@@ -55,6 +57,7 @@ export default function SessionScreen() {
   const isBodyweight = !!(logModal && bodyweightByExercise[logModal.wdeId]);
   const [restUntil, setRestUntil] = useState<number | null>(null);
   const [restRemaining, setRestRemaining] = useState(0);
+  const [nextSupersetExerciseId, setNextSupersetExerciseId] = useState<string | null>(null);
 
   useEffect(() => {
     if (restUntil === null) return;
@@ -80,6 +83,8 @@ export default function SessionScreen() {
     [store.bodyPartBlocks, dayId]
   );
   const allExercises = useMemo(() => [...EXERCISE_LIBRARY, ...store.customExercises], [store.customExercises]);
+  const dayExercises = useMemo(() => getDayExercises(blocks, store.workoutDayExercises), [blocks, store.workoutDayExercises]);
+  const sections = useMemo(() => getWorkoutSections(dayExercises), [dayExercises]);
 
   // Derive session directly from store — never stale local state
   const session = useMemo(
@@ -191,9 +196,17 @@ export default function SessionScreen() {
     }
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const restSeconds = store.settings.restSeconds ?? DEFAULT_REST_SECONDS;
+    const loggedExercise = dayExercises.find(e => e.id === logModal.wdeId);
+    const partner = loggedExercise && getSupersetPartner(loggedExercise, dayExercises);
+    const partnerSets = partner ? getSetLogs(partner.exerciseId).length : 0;
+    const waitingForPartner = !!partner && partnerSets < existing.length + 1 && partnerSets < partner.targetSets && !isCompleted(partner.id);
+    const restSeconds = waitingForPartner ? 0 : store.settings.restSeconds ?? DEFAULT_REST_SECONDS;
     setRestRemaining(restSeconds);
     setRestUntil(restSeconds > 0 ? Date.now() + restSeconds * 1000 : null);
+    setNextSupersetExerciseId(waitingForPartner && partner ? partner.id : null);
+    if (partner && (waitingForPartner || (partnerSets < partner.targetSets && !isCompleted(partner.id)))) {
+      setExpandedExercise(partner.id);
+    }
     setLogModal(null);
     setIsPR(false);
   }
@@ -231,6 +244,7 @@ export default function SessionScreen() {
   if (!day) return null;
 
   const progress = totalExercises > 0 ? completedCount / totalExercises : 0;
+  const nextSupersetExercise = dayExercises.find(e => e.id === nextSupersetExerciseId);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -280,6 +294,23 @@ export default function SessionScreen() {
         </View>
       )}
 
+      {nextSupersetExercise && !isCompleted(nextSupersetExercise.id) && (
+        <Pressable
+          accessibilityRole="button"
+          style={[styles.header, { backgroundColor: colors.primary + '16', borderBottomColor: colors.primary + '40' }]}
+          onPress={() => handleOpenLog(nextSupersetExercise.id, nextSupersetExercise.exerciseId)}
+        >
+          <Feather name="link" size={18} color={colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>NEXT IN SUPERSET</Text>
+            <Text style={{ color: colors.foreground, fontWeight: '700' }}>
+              {allExercises.find(e => e.id === nextSupersetExercise.exerciseId)?.name}
+            </Text>
+          </View>
+          <Feather name="arrow-right" size={19} color={colors.primary} />
+        </Pressable>
+      )}
+
       {/* PR Banner */}
       {prBanner && (
         <View style={[styles.prBanner, { backgroundColor: colors.primary }]}>
@@ -312,22 +343,31 @@ export default function SessionScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {blocks.map(block => {
-          const bp = BODY_PARTS.find(b => b.id === block.bodyPartId);
-          const bpColor = getBodyPartColor(block.bodyPartId);
-          const exercises = store.workoutDayExercises
-            .filter(e => e.bodyPartBlockId === block.id)
-            .sort((a, b) => a.orderIndex - b.orderIndex);
+        {sections.map(section => {
+          const block = blocks.find(b => b.id === section.exercises[0].bodyPartBlockId)!;
+          const bpColor = block.bodyPartId ? getBodyPartColor(block.bodyPartId) : colors.primary;
 
           return (
-            <View key={block.id} style={styles.blockSection}>
-              <Pressable style={styles.blockLabel} onPress={() => setFocusedBodyPartId(block.bodyPartId)}>
-                <View style={[styles.bpDot, { backgroundColor: bpColor }]} />
-                <Text style={[styles.bpName, { color: bpColor }]}>{bp?.name}</Text>
-              </Pressable>
+            <View key={section.id} style={[styles.blockSection, section.superset && { borderWidth: 1, borderColor: colors.primary + '65', borderRadius: 16, padding: 10 }]}>
+              {section.superset ? (
+                <View style={styles.blockLabel}>
+                  <Feather name="link" size={17} color={colors.primary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.bpName, { color: colors.primary }]}>Superset</Text>
+                    <Text style={{ fontSize: 12, color: colors.mutedForeground }}>Alternate one set per exercise. Rest after both.</Text>
+                  </View>
+                </View>
+              ) : (
+                <Pressable style={styles.blockLabel} disabled={!block.bodyPartId} onPress={() => setFocusedBodyPartId(block.bodyPartId)}>
+                  <View style={[styles.bpDot, { backgroundColor: bpColor }]} />
+                  <Text style={[styles.bpName, { color: bpColor }]}>{groupTitle(block)}</Text>
+                </Pressable>
+              )}
 
-              {exercises.map(wde => {
+              {section.exercises.map((wde, index) => {
+                const block = blocks.find(b => b.id === wde.bodyPartBlockId)!;
                 const ex = allExercises.find(e => e.id === wde.exerciseId);
+                const bpColor = getBodyPartColor(ex ? getExerciseBodyPartIds(ex)[0] : block.bodyPartId);
                 const done = isCompleted(wde.id);
                 const logs = getSetLogs(wde.exerciseId);
                 const expanded = expandedExercise === wde.id;
@@ -383,7 +423,7 @@ export default function SessionScreen() {
 
                         <View style={styles.exCardInfo}>
                           <Text style={[styles.exName, { color: done ? colors.mutedForeground : colors.foreground }]}>
-                            {ex?.name ?? 'Exercise'}
+                            {section.superset ? `${index === 0 ? 'A' : 'B'} · ` : ''}{ex?.name ?? 'Exercise'}
                           </Text>
                           <Text style={[styles.exTarget, { color: colors.mutedForeground }]}>
                             {wde.targetSets} × {wde.targetReps} · {logs.length} sets logged
@@ -539,7 +579,9 @@ export default function SessionScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-            <Text style={[styles.modalTitle, { color: colors.foreground }]}>Log Set</Text>
+            <Text style={[styles.modalTitle, { color: colors.foreground, flex: 1 }]}>
+              Log Set · {allExercises.find(e => e.id === logModal?.exerciseId)?.name ?? 'Exercise'}
+            </Text>
             <Pressable onPress={() => setLogModal(null)} hitSlop={12}>
               <Feather name="x" size={22} color={colors.foreground} />
             </Pressable>

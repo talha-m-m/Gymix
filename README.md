@@ -2,11 +2,13 @@
 
 Gymix is an offline workout planner and training log for Android and iOS. It keeps plans, completed workouts, personal records, and body measurements on the device.
 
-- Build training plans and reorder body-part sections and exercises.
+- Add exercises from the full library to a training day. Each selection creates a group named after its shared primary muscle or numbered for mixed exercises. Tap a heading to rename it or use its + to add exercises.
+- Pair exercises from any two body parts into supersets and alternate sets with a shared rest interval.
 - Log sets, track bodyweight exercises, and start an adjustable rest timer automatically.
 - Search the exercise library by name, muscle, or equipment, and add custom exercises.
 - Browse workout history by week, month, year, or all time.
-- Compare body measurements with same-day weight logs, and export or restore local backups.
+- Record multiple body measurements in one form with a shared date. Review your latest readings on Profile, compare changes in Statistics and check same-day weight in Measurement Logs.
+- Export and restore local backups.
 
 ## Tech stack
 
@@ -21,7 +23,7 @@ Gymix is an offline workout planner and training log for Android and iOS. It kee
 
 ## Screenshots
 
-These screenshots were captured from the running app in a phone-width browser preview.
+Home and Exercise Library were captured in a phone-width browser preview. Statistics shows sample measurements on the Android 1.1.0 build.
 
 | Home | Exercise Library | Statistics |
 | :---: | :---: | :---: |
@@ -55,7 +57,7 @@ flowchart LR
     Store --> Backups["User-created backups<br/>SQL on native, JSON on web"]
 ```
 
-When a set is saved, the workout screen records the set, starts the rest timer, and updates the shared store. History and Statistics read from that same store.
+When a set is saved, the workout screen records the set and updates the shared store. The rest timer starts after a regular set or after both exercises in a superset round. History and Statistics read from that same store.
 
 ```mermaid
 sequenceDiagram
@@ -65,7 +67,11 @@ sequenceDiagram
     participant Storage as Local storage
     User->>Workout: Save a set
     Workout->>Store: Add reps, weight, and load type
-    Workout->>Workout: Start rest countdown
+    alt Superset partner still due
+        Workout->>Workout: Prompt for partner exercise
+    else Rest due
+        Workout->>Workout: Start rest countdown
+    end
     Store-->>Workout: Refresh current session
     Store->>Storage: Save updated workout data
 ```
